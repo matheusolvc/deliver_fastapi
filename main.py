@@ -1,5 +1,4 @@
 # uvicorn main:app --reload
-
 from fastapi import FastAPI
 from routes.auth_routes import auth_router
 from routes.order_routes import orders_router
