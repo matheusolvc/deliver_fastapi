@@ -1,4 +1,5 @@
 import enum
+from decimal import Decimal
 from sqlalchemy import (
     Column, Integer, String, Boolean, Numeric,
     ForeignKey, DateTime, Enum as SQLEnum, func
@@ -8,6 +9,7 @@ from sqlalchemy.orm import relationship
 from database.connection import Base
 
 #### TABLES ####
+
 
 class OrderStatus(str, enum.Enum):
     PENDING = "pending"
@@ -29,11 +31,20 @@ class User(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     orders = relationship("Order", back_populates="user")
-    
-    def __init__(self, username: str, email: str, password_hash: str):
+
+    def __init__(
+        self,
+        username: str,
+        email: str,
+        password_hash: str,
+        active: bool = True,
+        admin: bool = False,
+    ):
         self.username = username
         self.email = email
         self.password_hash = password_hash
+        self.active = active
+        self.admin = admin
 
 
 class Item(Base):
@@ -44,8 +55,14 @@ class Item(Base):
     description = Column(String(255), nullable=True)
     price = Column(Numeric(10, 2), nullable=False)
     available = Column(Boolean, default=True, nullable=False)
-    
-    def __init__(self, name: str, description: str, price: float, available: bool = True):
+
+    def __init__(
+        self,
+        name: str,
+        description: str | None,
+        price: Decimal | float,
+        available: bool = True,
+    ):
         self.name = name
         self.description = description
         self.price = price
@@ -68,11 +85,18 @@ class Order(Base):
 
     user = relationship("User", back_populates="orders")
     items = relationship("OrderItem", back_populates="order", cascade="all, delete-orphan")
-    
-    def __init__(self, user_id: int, delivery_address: str, total_price: float = 0.00):
+
+    def __init__(
+        self,
+        user_id: int,
+        delivery_address: str,
+        total_price: Decimal | float = 0.00,
+        status: OrderStatus = OrderStatus.PENDING,
+    ):
         self.user_id = user_id
         self.delivery_address = delivery_address
         self.total_price = total_price
+        self.status = status
 
 
 class OrderItem(Base):
@@ -86,8 +110,14 @@ class OrderItem(Base):
 
     order = relationship("Order", back_populates="items")
     item = relationship("Item")
-    
-    def __init__(self, order_id: int, item_id: int, quantity: int, unit_price: float):
+
+    def __init__(
+        self,
+        order_id: int,
+        item_id: int,
+        quantity: int,
+        unit_price: Decimal | float,
+    ):
         self.order_id = order_id
         self.item_id = item_id
         self.quantity = quantity
