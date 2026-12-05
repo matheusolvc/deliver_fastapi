@@ -5,11 +5,12 @@ from sqlalchemy.orm import Session
 
 from database.connection import get_db
 from database.models import User
-from schemas.schema import UserResponseSchema, UserSchema
+from schemas.schema import RefreshTokenSchema, UserResponseSchema, UserSchema
 from security import (
     create_access_token,
     create_refresh_token,
     get_current_user,
+    get_user_from_token,
     hash_password,
     verify_password,
 )
@@ -57,7 +58,7 @@ def login(
     form_data: OAuth2PasswordRequestForm = Depends(),
     db: Session = Depends(get_db),
 ):
-    existing_user = db.query(User).filter_by(email=form_data.username).first()
+    existing_user = db.query(User).filter_by(email=form_data.username.strip()).first()
     if not existing_user or not verify_password(form_data.password, existing_user.password_hash):
         raise HTTPException(status_code=401, detail="Invalid email or password")
 
@@ -74,6 +75,10 @@ def login(
 
 
 @auth_router.post("/refresh_token")
-def refresh_token(current_user: User = Depends(get_current_user)):
-    new_access_token = create_access_token(data={"sub": current_user.email})
+def refresh_token(
+    payload: RefreshTokenSchema,
+    db: Session = Depends(get_db),
+):
+    user = get_user_from_token(payload.refresh_token, db, expected_type="refresh")
+    new_access_token = create_access_token(data={"sub": user.email})
     return {"access_token": new_access_token, "token_type": "bearer"}

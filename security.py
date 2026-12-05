@@ -1,4 +1,5 @@
 import os
+import warnings
 from datetime import datetime, timedelta, timezone
 
 from dotenv import load_dotenv
@@ -13,7 +14,14 @@ from database.models import User
 
 load_dotenv()
 
-SECRET_KEY = os.getenv("SECRET_KEY", "chave-temporaria-desenvolvimento")
+SECRET_KEY = os.getenv("SECRET_KEY")
+if not SECRET_KEY:
+    warnings.warn(
+        "SECRET_KEY não configurada no ambiente; usando chave temporária apenas para desenvolvimento.",
+        RuntimeWarning,
+        stacklevel=2,
+    )
+    SECRET_KEY = "chave-temporaria-desenvolvimento"
 ALGORITHM = os.getenv("ALGORITHM", "HS256")
 ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", 30))
 
@@ -57,17 +65,19 @@ def decode_token(token: str, expected_type: str | None = None) -> dict:
         raise ValueError("Invalid token")
 
 
-def get_current_user(
-    token: str = Depends(oauth2_scheme),
-    db: Session = Depends(get_db),
+def get_user_from_token(
+    token: str,
+    db: Session,
+    expected_type: str = "access",
 ) -> User:
+    """Decode a JWT of the expected type and return the corresponding active User."""
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Could not validate credentials",
         headers={"WWW-Authenticate": "Bearer"},
     )
     try:
-        payload = decode_token(token, expected_type="access")
+        payload = decode_token(token, expected_type=expected_type)
         email: str | None = payload.get("sub")
         if email is None:
             raise credentials_exception
@@ -85,3 +95,10 @@ def get_current_user(
         )
 
     return user
+
+
+def get_current_user(
+    token: str = Depends(oauth2_scheme),
+    db: Session = Depends(get_db),
+) -> User:
+    return get_user_from_token(token, db, expected_type="access")
