@@ -1,7 +1,7 @@
 from decimal import Decimal
 from typing import Optional
 from pydantic import BaseModel
-from database.models import OrderStatus
+
 
 class UserSchema(BaseModel):
     username: str
@@ -9,22 +9,25 @@ class UserSchema(BaseModel):
     password: str
     active: Optional[bool] = True
     admin: Optional[bool] = False
-    
+
     class Config:
         from_attributes = True
-        
-class UserLoginSchema(BaseModel):
+
+
+class UserResponseSchema(BaseModel):
+    id: int
+    username: str
     email: str
-    password: str
-    
+    active: bool
+    admin: bool
+
     class Config:
         from_attributes = True
-        
+
+
 class OrderSchema(BaseModel):
-    user_id: int
     total_price: Decimal
     delivery_address: str
-    status: Optional[OrderStatus] = OrderStatus.PENDING
-    
+
     class Config:
         from_attributes = True

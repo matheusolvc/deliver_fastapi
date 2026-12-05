@@ -1,18 +1,18 @@
-from fastapi import APIRouter, Body, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.security import OAuth2PasswordRequestForm
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from database.connection import get_db
 from database.models import User
-from schemas.schema import UserLoginSchema, UserSchema
+from schemas.schema import UserResponseSchema, UserSchema
 from security import (
     create_access_token,
     create_refresh_token,
-    decode_token,
     get_current_user,
     hash_password,
     verify_password,
 )
-from fastapi.security import OAuth2PasswordRequestForm
 
 auth_router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -21,20 +21,22 @@ auth_router = APIRouter(prefix="/auth", tags=["auth"])
 def home(current_user: User = Depends(get_current_user)):
     return {
         "message": "You're authenticated",
-        "user": {
-            "id": current_user.id,
-            "username": current_user.username,
-            "email": current_user.email,
-            "admin": current_user.admin,
-        },
+        "user": UserResponseSchema.model_validate(current_user),
     }
 
 
-@auth_router.post("/create_user")
+@auth_router.post("/create_user", status_code=status.HTTP_201_CREATED)
 def create_user(user: UserSchema, db: Session = Depends(get_db)):
-    existing_user = db.query(User).filter_by(email=user.email).first()
+    existing_user = (
+        db.query(User)
+        .filter(or_(User.email == user.email, User.username == user.username))
+        .first()
+    )
     if existing_user:
-        raise HTTPException(status_code=400, detail="Email already registered")
+        raise HTTPException(
+            status_code=400,
+            detail="Email or username already registered",
+        )
 
     new_user = User(
         username=user.username,
@@ -44,7 +46,10 @@ def create_user(user: UserSchema, db: Session = Depends(get_db)):
     db.add(new_user)
     db.commit()
     db.refresh(new_user)
-    return {"message": "User created successfully", "user": new_user}
+    return {
+        "message": "User created successfully",
+        "user": UserResponseSchema.model_validate(new_user),
+    }
 
 
 @auth_router.post("/login")
