@@ -1,17 +1,33 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from database.connection import get_db
 from database.models import User
-from schemas.schema import UserSchema
-from security import hash_password
+from schemas.schema import UserLoginSchema, UserSchema
+from security import (
+    create_access_token,
+    create_refresh_token,
+    decode_token,
+    get_current_user,
+    hash_password,
+    verify_password,
+)
+from fastapi.security import OAuth2PasswordRequestForm
 
 auth_router = APIRouter(prefix="/auth", tags=["auth"])
 
 
 @auth_router.get("/")
-async def authenticate():
-    return {"message": "You're authenticated"}
+def home(current_user: User = Depends(get_current_user)):
+    return {
+        "message": "You're authenticated",
+        "user": {
+            "id": current_user.id,
+            "username": current_user.username,
+            "email": current_user.email,
+            "admin": current_user.admin,
+        },
+    }
 
 
 @auth_router.post("/create_user")
@@ -29,3 +45,30 @@ def create_user(user: UserSchema, db: Session = Depends(get_db)):
     db.commit()
     db.refresh(new_user)
     return {"message": "User created successfully", "user": new_user}
+
+
+@auth_router.post("/login")
+def login(
+    form_data: OAuth2PasswordRequestForm = Depends(),
+    db: Session = Depends(get_db),
+):
+    existing_user = db.query(User).filter_by(email=form_data.username).first()
+    if not existing_user or not verify_password(form_data.password, existing_user.password_hash):
+        raise HTTPException(status_code=401, detail="Invalid email or password")
+
+    if not existing_user.active:
+        raise HTTPException(status_code=403, detail="Inactive user")
+
+    token = create_access_token(data={"sub": existing_user.email})
+    refresh_token = create_refresh_token(data={"sub": existing_user.email})
+    return {
+        "access_token": token,
+        "refresh_token": refresh_token,
+        "token_type": "bearer",
+    }
+
+
+@auth_router.post("/refresh_token")
+def refresh_token(current_user: User = Depends(get_current_user)):
+    new_access_token = create_access_token(data={"sub": current_user.email})
+    return {"access_token": new_access_token, "token_type": "bearer"}

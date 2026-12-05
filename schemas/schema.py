@@ -13,6 +13,13 @@ class UserSchema(BaseModel):
     class Config:
         from_attributes = True
         
+class UserLoginSchema(BaseModel):
+    email: str
+    password: str
+    
+    class Config:
+        from_attributes = True
+        
 class OrderSchema(BaseModel):
     user_id: int
     total_price: Decimal
