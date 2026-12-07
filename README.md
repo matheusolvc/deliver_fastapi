@@ -128,16 +128,16 @@ python -c "import sqlite3, pathlib; conn = sqlite3.connect('database/database.db
 
 ## Schemas Pydantic (`schemas/schema.py`)
 
-- **`UserSchema`**: `username` (3 a 50 caracteres), `email` (5 a 120 caracteres com validação de formato), `password` (6 a 72 caracteres, limitado a 72 bytes UTF-8 para compatibilidade com `bcrypt`). Espaços nas extremidades de `username` e `email` são removidos.
+- **`UserSchema`**: `username` (3 a 50 caracteres), `email` (5 a 120 caracteres com validação de formato, convertido para minúsculas), `password` (6 a 72 caracteres, limitado a 72 bytes UTF-8 para compatibilidade com `bcrypt`). Espaços nas extremidades de `username` e `email` são removidos.
 - **`UserResponseSchema`**: `id`, `username`, `email`, `active`, `admin` (omite `password_hash` nas respostas da API).
 - **`RefreshTokenSchema`**: `refresh_token` (string não vazia).
 - **`OrderItemSchema`**: `item_id` (inteiro `> 0`), `quantity` (inteiro entre `1` e `100`, padrão `1`).
 - **`OrderItemResponseSchema`**: `id`, `item_id`, `quantity`, `unit_price`.
-- **`OrderSchema`**: `total_price` (`Decimal >= 0`, padrão `0.00`, até 10 dígitos e 2 casas decimais), `delivery_address` (5 a 255 caracteres, sem espaços extras nas extremidades).
+- **`OrderSchema`**: `delivery_address` (5 a 255 caracteres, sem espaços extras nas extremidades).
 - **`OrderResponseSchema`**: `id`, `user_id`, `total_price`, `delivery_address`, `status`, `items` (`list[OrderItemResponseSchema]`), `created_at`.
 - **`ItemTypeResponseSchema`**: `id`, `name`, `description`.
 - **`ItemSchema`**: `name` (2 a 100 caracteres), `description` (opcional, até 255 caracteres), `price` (`Decimal > 0`, até 10 dígitos e 2 casas decimais), `available` (padrão `True`), `type_id` (inteiro `> 0`, opcional).
-- **`ItemUpdateSchema`**: atualização parcial ou total de item com os mesmos campos e validações de `ItemSchema`, todos opcionais.
+- **`ItemUpdateSchema`**: atualização parcial ou total de item com os mesmos campos e validações de `ItemSchema`, todos opcionais; campos obrigatórios no banco (`name`, `price`, `available`) rejeitam `null` explícito (`422`), permitindo `null` apenas para limpar `description` e `type_id`.
 - **`ItemResponseSchema`**: `id`, `type_id`, `name`, `description`, `price`, `available`, `item_type` (`ItemTypeResponseSchema | None`).
 
 ---
@@ -147,7 +147,7 @@ python -c "import sqlite3, pathlib; conn = sqlite3.connect('database/database.db
 O módulo `security.py` implementa o fluxo OAuth2 Bearer e utilitários JWT (`oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login")`):
 
 - `hash_password(password: str) -> str`: gera hash `bcrypt` da senha em texto plano.
-- `verify_password(plain_password: str, hashed_password: str) -> bool`: compara senha em texto plano com o hash armazenado.
+- `verify_password(plain_password: str, hashed_password: str) -> bool`: compara senha em texto plano com o hash armazenado (retorna `False` se exceder 72 bytes UTF-8, evitando erro do `bcrypt`).
 - `create_access_token(data: dict, expires_delta: timedelta | None = None) -> str`: cria um token JWT com `exp` em UTC e claim `"type": "access"`.
 - `create_refresh_token(data: dict, expires_delta: timedelta | None = None) -> str`: cria um token JWT com expiração padrão de `7` dias e claim `"type": "refresh"`.
 - `decode_token(token: str, expected_type: str | None = None) -> dict`: decodifica o JWT e valida o campo `type` quando informado.
@@ -178,8 +178,8 @@ Após iniciar, a documentação interativa gerada pelo FastAPI fica disponível 
 | Método | Rota | Autenticação | Descrição |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/auth/` | Bearer (`get_current_user`) | Retorna confirmação de autenticação e os dados do usuário via `UserResponseSchema` (`id`, `username`, `email`, `active`, `admin`). |
-| `POST` | `/auth/create_user` | Pública | Cadastra um novo usuário com `UserSchema` (HTTP `201`), criando-o com `active=True` e `admin=False` por padrão. Verifica se `email` ou `username` já está em uso (HTTP `400` `"Email or username already registered"`), gera o hash com `hash_password` e retorna `{"message": "User created successfully", "user": ...}` via `UserResponseSchema` (sem `password_hash`). |
-| `POST` | `/auth/login` | Formulário OAuth2 | Recebe `OAuth2PasswordRequestForm` (`username` usado como `email` e `password`). Retorna `401` se inválido ou `403` se inativo; em caso de sucesso, retorna `access_token`, `refresh_token` e `token_type: "bearer"`. |
+| `POST` | `/auth/create_user` | Pública | Cadastra um novo usuário com `UserSchema` (HTTP `201`), normalizando o `email` para minúsculas e criando-o com `active=True` e `admin=False` por padrão. Verifica se `email` ou `username` já está em uso (inclusive em conflitos concorrentes, HTTP `400` `"Email or username already registered"`), gera o hash com `hash_password` e retorna `{"message": "User created successfully", "user": ...}` via `UserResponseSchema` (sem `password_hash`). |
+| `POST` | `/auth/login` | Formulário OAuth2 | Recebe `OAuth2PasswordRequestForm` (`username` normalizado para minúsculas como `email` e `password`). Retorna `401` se inválido ou `403` se inativo; em caso de sucesso, retorna `access_token`, `refresh_token` e `token_type: "bearer"`. |
 | `POST` | `/auth/refresh_token` | JSON (`RefreshTokenSchema`) | Recebe `{"refresh_token": "..."}` no corpo da requisição, valida o token com `expected_type="refresh"` via `get_user_from_token` e retorna um novo `access_token` (`token_type: "bearer"`). |
 
 ### Cardápio e Itens (`/items` — `routes/item_routes.py`)
@@ -202,10 +202,10 @@ Após iniciar, a documentação interativa gerada pelo FastAPI fica disponível 
 | Método | Rota | Autenticação | Descrição |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/orders/` | Bearer (`get_current_user`) | Lista todos os pedidos caso `current_user.admin` seja `True`, ou apenas os pedidos do usuário autenticado (`Order.user_id == current_user.id`). |
-| `POST` | `/orders/` | Bearer (`get_current_user`) | Cria um novo pedido (HTTP `201`) com `OrderSchema` (`total_price` com padrão `0.00` e `delivery_address`), associando automaticamente `user_id=current_user.id` e `status=OrderStatus.PENDING`. Retorna `{"message": "Order created successfully", "order": ...}`. |
+| `POST` | `/orders/` | Bearer (`get_current_user`) | Cria um novo pedido (HTTP `201`) com `OrderSchema` (`delivery_address`), definindo `user_id=current_user.id`, `total_price=0.00` no servidor e `status=OrderStatus.PENDING`. Retorna `{"message": "Order created successfully", "order": ...}`. |
 | `GET` | `/orders/{order_id}` | Bearer (`get_current_user`) | Consulta um pedido pelo `order_id`. Retorna `404` (`"Order not found"`) se não existir ou `403` (`"Not authorized to access this order"`) se não pertencer ao usuário (exceto admins). |
 | `POST` | `/orders/cancel/{order_id}` | Bearer (`get_current_user`) | Cancela um pedido pelo `order_id`, alterando o status para `OrderStatus.CANCELLED`. Retorna `404` (`"Order not found"`), `403` (`"Not authorized to cancel this order"`) ou `400` (`"Only pending orders can be canceled"`) se o status não for `OrderStatus.PENDING`. |
-| `PUT` | `/orders/update_status/{order_id}` | Bearer (`get_current_user`, admin) | Atualiza o status de um pedido recebendo `new_status` (`OrderStatus`) como query parameter. Restrito a administradores (`403` `"Not authorized to update order status"`), retorna `404` se não existir e `400` se o pedido já estiver em estado final (`completed` ou `cancelled`). |
+| `PUT` | `/orders/update_status/{order_id}` | Bearer (`get_current_user`, admin) | Atualiza o status de um pedido recebendo `new_status` (`OrderStatus`) como query parameter. Restrito a administradores (`403` `"Not authorized to update order status"`), retorna `404` se não existir e `400` para estados finais (`completed`/`cancelled`), status repetido, transições regressivas (ex.: `delivering` para `pending`) ou tentativa de avançar pedido sem itens a partir de `pending`. |
 | `POST` | `/orders/{order_id}/items` | Bearer (`get_current_user`) | Adiciona um item (`OrderItemSchema`: `item_id`, `quantity`) a um pedido `pending` (HTTP `201`), validando permissão do usuário (`403`), existência (`404`) e disponibilidade (`400` se `available=False`). Se o item já estiver no pedido, soma a quantidade e atualiza `unit_price` para o preço atual do `Item`; recalcula `total_price` no servidor e retorna o pedido atualizado. |
 | `DELETE` | `/orders/{order_id}/items/{item_id}` | Bearer (`get_current_user`) | Remove um item de um pedido `pending`, validando permissão do usuário (`403`) e existência do item no pedido (`404` `"Item not found in this order"`). Recalcula `total_price` no servidor e retorna o pedido atualizado. |
 
