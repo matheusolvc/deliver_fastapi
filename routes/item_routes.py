@@ -1,6 +1,7 @@
 from typing import Annotated, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
 from database.connection import get_db
@@ -202,8 +203,15 @@ def delete_item(
             detail="Item is linked to existing orders and cannot be deleted; mark it as unavailable instead",
         )
 
-    db.delete(item)
-    db.commit()
+    try:
+        db.delete(item)
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Item is linked to existing orders and cannot be deleted; mark it as unavailable instead",
+        )
 
     return {
         "message": f"Item {item_id} deleted successfully",
