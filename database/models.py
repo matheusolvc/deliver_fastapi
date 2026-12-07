@@ -51,10 +51,13 @@ class Item(Base):
     __tablename__ = "items"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
+    type_id = Column(Integer, ForeignKey("item_types.id"), nullable=True)
     name = Column(String(100), nullable=False)
     description = Column(String(255), nullable=True)
     price = Column(Numeric(10, 2), nullable=False)
     available = Column(Boolean, default=True, nullable=False)
+    
+    item_type = relationship("ItemType", back_populates="items")
 
     def __init__(
         self,
@@ -122,3 +125,17 @@ class OrderItem(Base):
         self.item_id = item_id
         self.quantity = quantity
         self.unit_price = unit_price
+        
+        
+class ItemType(Base):
+    __tablename__ = "item_types"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    name = Column(String(50), unique=True, nullable=False, index=True)
+    description = Column(String(255), nullable=True)
+
+    items = relationship("Item", back_populates="item_type")
+
+    def __init__(self, name: str, description: str | None = None):
+        self.name = name
+        self.description = description
