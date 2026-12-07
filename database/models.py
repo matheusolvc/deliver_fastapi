@@ -65,11 +65,13 @@ class Item(Base):
         description: str | None,
         price: Decimal | float,
         available: bool = True,
+        type_id: int | None = None,
     ):
         self.name = name
         self.description = description
         self.price = price
         self.available = available
+        self.type_id = type_id
 
 
 class Order(Base):
