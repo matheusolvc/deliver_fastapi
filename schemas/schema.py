@@ -1,10 +1,14 @@
 from datetime import datetime
 from decimal import Decimal
-from typing import Optional
+from typing import Any, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
 from database.models import OrderStatus
+
+
+def _strip_if_str(value: Any) -> Any:
+    return value.strip() if isinstance(value, str) else value
 
 
 class UserSchema(BaseModel):
@@ -19,10 +23,15 @@ class UserSchema(BaseModel):
     )
     password: str = Field(..., min_length=6, max_length=72)
 
-    @field_validator("username", "email", mode="before")
+    @field_validator("username", mode="before")
     @classmethod
-    def strip_text(cls, value: str) -> str:
-        return value.strip() if isinstance(value, str) else value
+    def strip_username(cls, value: Any) -> Any:
+        return _strip_if_str(value)
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def normalize_email(cls, value: Any) -> Any:
+        return value.strip().lower() if isinstance(value, str) else value
 
     @field_validator("password")
     @classmethod
@@ -71,18 +80,12 @@ class OrderItemResponseSchema(BaseModel):
 class OrderSchema(BaseModel):
     """Schema de entrada para criação de um pedido."""
 
-    total_price: Decimal = Field(
-        default=Decimal("0.00"),
-        ge=0,
-        max_digits=10,
-        decimal_places=2,
-    )
     delivery_address: str = Field(..., min_length=5, max_length=255)
 
     @field_validator("delivery_address", mode="before")
     @classmethod
-    def strip_delivery_address(cls, value: str) -> str:
-        return value.strip() if isinstance(value, str) else value
+    def strip_delivery_address(cls, value: Any) -> Any:
+        return _strip_if_str(value)
 
 
 class OrderResponseSchema(BaseModel):
@@ -120,8 +123,8 @@ class ItemSchema(BaseModel):
 
     @field_validator("name", "description", mode="before")
     @classmethod
-    def strip_optional_text(cls, value: Optional[str]) -> Optional[str]:
-        return value.strip() if isinstance(value, str) else value
+    def strip_optional_text(cls, value: Any) -> Any:
+        return _strip_if_str(value)
 
 
 class ItemUpdateSchema(BaseModel):
@@ -135,8 +138,15 @@ class ItemUpdateSchema(BaseModel):
 
     @field_validator("name", "description", mode="before")
     @classmethod
-    def strip_optional_text(cls, value: Optional[str]) -> Optional[str]:
-        return value.strip() if isinstance(value, str) else value
+    def strip_optional_text(cls, value: Any) -> Any:
+        return _strip_if_str(value)
+
+    @field_validator("name", "price", "available")
+    @classmethod
+    def reject_null_for_required_fields(cls, value: Any, info: ValidationInfo) -> Any:
+        if value is None:
+            raise ValueError(f"{info.field_name} cannot be null")
+        return value
 
 
 class ItemResponseSchema(BaseModel):

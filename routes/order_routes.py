@@ -1,7 +1,7 @@
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from database.connection import get_db
 from database.models import Order, OrderStatus, User, Item, OrderItem
@@ -12,11 +12,34 @@ from security import get_current_user
 orders_router = APIRouter(prefix="/orders", tags=["orders"], dependencies=[Depends(get_current_user)])
 
 
-FINAL_ORDER_STATUSES = {OrderStatus.COMPLETED, OrderStatus.CANCELLED}
+ALLOWED_STATUS_TRANSITIONS = {
+    OrderStatus.PENDING: {
+        OrderStatus.PREPARING,
+        OrderStatus.DELIVERING,
+        OrderStatus.COMPLETED,
+        OrderStatus.CANCELLED,
+    },
+    OrderStatus.PREPARING: {
+        OrderStatus.DELIVERING,
+        OrderStatus.COMPLETED,
+        OrderStatus.CANCELLED,
+    },
+    OrderStatus.DELIVERING: {
+        OrderStatus.COMPLETED,
+        OrderStatus.CANCELLED,
+    },
+    OrderStatus.COMPLETED: set(),
+    OrderStatus.CANCELLED: set(),
+}
 
 
 def get_order_or_404(db: Session, order_id: int) -> Order:
-    order = db.query(Order).filter(Order.id == order_id).first()
+    order = (
+        db.query(Order)
+        .options(selectinload(Order.items))
+        .filter(Order.id == order_id)
+        .first()
+    )
 
     if order is None:
         raise HTTPException(
@@ -25,6 +48,14 @@ def get_order_or_404(db: Session, order_id: int) -> Order:
         )
 
     return order
+
+
+def ensure_order_pending(order: Order, action: str = "modified") -> None:
+    if order.status != OrderStatus.PENDING:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Only pending orders can be {action}",
+        )
 
 
 def check_order_permission(
@@ -59,7 +90,7 @@ def list_orders(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    query = db.query(Order)
+    query = db.query(Order).options(selectinload(Order.items))
 
     if not current_user.admin:
         query = query.filter(Order.user_id == current_user.id)
@@ -75,7 +106,7 @@ def create_order(
 ):
     new_order = Order(
         user_id=current_user.id,
-        total_price=order.total_price,
+        total_price=Decimal("0.00"),
         delivery_address=order.delivery_address,
         status=OrderStatus.PENDING,
     )
@@ -109,12 +140,7 @@ def cancel_order(
 ):
     order = get_order_or_404(db, order_id)
     check_order_permission(order, current_user, "cancel")
-
-    if order.status != OrderStatus.PENDING:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Only pending orders can be canceled",
-        )
+    ensure_order_pending(order, "canceled")
 
     order.status = OrderStatus.CANCELLED
     save_order(db, order)
@@ -139,11 +165,34 @@ def update_order_status(
         )
 
     order = get_order_or_404(db, order_id)
+    allowed_next = ALLOWED_STATUS_TRANSITIONS[order.status]
 
-    if order.status in FINAL_ORDER_STATUSES:
+    if not allowed_next:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Cannot change status of a {order.status.value} order",
+        )
+
+    if new_status == order.status:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Order is already {new_status.value}",
+        )
+
+    if new_status not in allowed_next:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Cannot transition order from {order.status.value} to {new_status.value}",
+        )
+
+    if (
+        order.status == OrderStatus.PENDING
+        and new_status != OrderStatus.CANCELLED
+        and not order.items
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot advance an order without items",
         )
 
     order.status = new_status
@@ -163,12 +212,7 @@ def add_item_to_order(
 ):
     order = get_order_or_404(db, order_id)
     check_order_permission(order, current_user, "modify")
-
-    if order.status != OrderStatus.PENDING:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Only pending orders can be modified",
-        )
+    ensure_order_pending(order)
 
     item = db.query(Item).filter(Item.id == item_data.item_id).first()
     if item is None:
@@ -218,12 +262,7 @@ def remove_item_from_order(
 ):
     order = get_order_or_404(db, order_id)
     check_order_permission(order, current_user, "modify")
-
-    if order.status != OrderStatus.PENDING:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Only pending orders can be modified",
-        )
+    ensure_order_pending(order)
 
     order_item = next(
         (oi for oi in order.items if oi.item_id == item_id),
