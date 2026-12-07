@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy import or_
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from database.connection import get_db
@@ -45,7 +46,14 @@ def create_user(user: UserSchema, db: Session = Depends(get_db)):
         password_hash=hash_password(user.password),
     )
     db.add(new_user)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=400,
+            detail="Email or username already registered",
+        )
     db.refresh(new_user)
     return {
         "message": "User created successfully",
@@ -58,7 +66,7 @@ def login(
     form_data: OAuth2PasswordRequestForm = Depends(),
     db: Session = Depends(get_db),
 ):
-    existing_user = db.query(User).filter_by(email=form_data.username.strip()).first()
+    existing_user = db.query(User).filter_by(email=form_data.username.strip().lower()).first()
     if not existing_user or not verify_password(form_data.password, existing_user.password_hash):
         raise HTTPException(status_code=401, detail="Invalid email or password")
 
