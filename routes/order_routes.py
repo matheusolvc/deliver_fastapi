@@ -1,30 +1,19 @@
+from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from database.connection import get_db
-from database.models import Order, OrderStatus, User
-from schemas.schema import OrderResponseSchema, OrderSchema
+from database.models import Order, OrderStatus, User, Item, OrderItem
+from schemas.schema import OrderResponseSchema, OrderSchema, OrderItemSchema
 from security import get_current_user
 
 
-# -------------------------
-# Router configuration
-# -------------------------
-
-orders_router = APIRouter(
-    prefix="/orders",
-    tags=["orders"],
-    dependencies=[Depends(get_current_user)],
-)
+orders_router = APIRouter(prefix="/orders", tags=["orders"], dependencies=[Depends(get_current_user)])
 
 
 FINAL_ORDER_STATUSES = {OrderStatus.COMPLETED, OrderStatus.CANCELLED}
 
-
-# -------------------------
-# Helper functions
-# -------------------------
 
 def get_order_or_404(db: Session, order_id: int) -> Order:
     order = db.query(Order).filter(Order.id == order_id).first()
@@ -59,10 +48,11 @@ def save_order(db: Session, order: Order) -> Order:
         db.rollback()
         raise
 
-
-# -------------------------
-# Endpoints
-# -------------------------
+def recalculate_order_total(order: Order) -> None:
+    order.total_price = sum(
+        (Decimal(str(oi.unit_price)) * oi.quantity for oi in order.items),
+        Decimal("0.00"),
+    )
 
 @orders_router.get("/")
 def list_orders(
@@ -161,5 +151,95 @@ def update_order_status(
 
     return {
         "message": f"Order {order.id} status updated to {new_status.value}",
+        "order": OrderResponseSchema.model_validate(order),
+    }
+    
+@orders_router.post("/{order_id}/items", status_code=status.HTTP_201_CREATED)
+def add_item_to_order(
+    order_id: int,
+    item_data: OrderItemSchema,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    order = get_order_or_404(db, order_id)
+    check_order_permission(order, current_user, "modify")
+
+    if order.status != OrderStatus.PENDING:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Only pending orders can be modified",
+        )
+
+    item = db.query(Item).filter(Item.id == item_data.item_id).first()
+    if item is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Item not found",
+        )
+
+    if not item.available:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Item is currently unavailable",
+        )
+
+    existing_order_item = next(
+        (oi for oi in order.items if oi.item_id == item.id),
+        None,
+    )
+
+    if existing_order_item:
+        existing_order_item.quantity += item_data.quantity
+        existing_order_item.unit_price = item.price
+    else:
+        new_order_item = OrderItem(
+            order_id=order.id,
+            item_id=item.id,
+            quantity=item_data.quantity,
+            unit_price=item.price,
+        )
+        order.items.append(new_order_item)
+
+    recalculate_order_total(order)
+    save_order(db, order)
+
+    return {
+        "message": f"Item {item.name} added to order {order.id}",
+        "order": OrderResponseSchema.model_validate(order),
+    }
+
+
+@orders_router.delete("/{order_id}/items/{item_id}")
+def remove_item_from_order(
+    order_id: int,
+    item_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    order = get_order_or_404(db, order_id)
+    check_order_permission(order, current_user, "modify")
+
+    if order.status != OrderStatus.PENDING:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Only pending orders can be modified",
+        )
+
+    order_item = next(
+        (oi for oi in order.items if oi.item_id == item_id),
+        None,
+    )
+    if order_item is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Item not found in this order",
+        )
+
+    order.items.remove(order_item)
+    recalculate_order_total(order)
+    save_order(db, order)
+
+    return {
+        "message": f"Item {item_id} removed from order {order.id}",
         "order": OrderResponseSchema.model_validate(order),
     }
